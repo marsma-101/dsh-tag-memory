@@ -133,7 +133,13 @@ test('T4c 受控词表提示(vocabHint)渲染进读写两侧 description（2026-
     assert.ok(desc.includes('自造同义') || desc.includes('归一'), `${side}侧缺同义归一提示：${desc}`);
   }
   // 受控词表文件存在、结构完整
+  // 编号策略：版本号保留、其余内部编号不写标签
+  assert.ok(wDesc.includes('版本号') || wDesc.includes('1.7.1'), '写侧要写明版本号可保留');
+  assert.ok(wDesc.includes('内部代号') || wDesc.includes('M-2026'), '写侧要写明内部编号不写标签');
+
   const vocab = JSON.parse(fs.readFileSync(path.join(PACKAGE_DIR, 'lib', 'engine', 'templates', 'controlled-vocab.json'), 'utf8'));
+  assert.equal(vocab.version, 2, '受控词表应为查询侧重建版(v2)');
+  assert.ok(vocab._numberPolicy && vocab._numberPolicy.keep && vocab._numberPolicy.restrict, '受控词表应含编号策略');
   assert.ok(vocab._groups && Object.keys(vocab._groups).length >= 5, '受控词表应有分组');
   const allWords = Object.values(vocab._groups).flat();
   assert.ok(allWords.length >= 60, '受控词表应收录足够多的规范词');
