@@ -225,25 +225,35 @@ test('W2d 【红线③】未绑定会话改公共条目仍拒（未绑定铁律�
 });
 
 /* ================================================================== *
- * W3 宿主级：tidyPrompt 分拣（方案C验收③）
+ * W3 宿主级：tidyPrompt 签发整理许可（2026-12-02，取代方案C分拣）
  * ================================================================== */
 
-test('W3 tidyPrompt 把候选分成可写主清单与跨项目附件（方案C）', async () => {
+test('W3 tidyPrompt 面向全库签发整理许可到专用文件，不暴露给模型（2026-12-08）', async () => {
+  const { readFileSync, existsSync } = await import('node:fs');
+  const { join } = await import('node:path');
   const { makeHostCtx, BOUND } = await import('../_host-ctx.mjs');
   const h = await makeHostCtx({ identity: BOUND, seed: false });
   try {
-    // 造 2 条本会话候选（qa-project/qa-agent，可写）
+    // 造 2 条本会话候选（qa-project/qa-agent）
     await h.host.writeEntry(h.agent, { 主要内容: '本会话候选一', 形态: '事实', 自由标签: [] });
     await h.host.writeEntry(h.agent, { 主要内容: '本会话候选二', 形态: '事实', 自由标签: [] });
 
-    const r = await h.host.tidyPrompt({ limit: 0 });
+    const r = await h.host.tidyPrompt(h.agent, { limit: 0 });
     assert.equal(r.ok, true);
     assert.equal(r.prompt.includes('# 记忆库整理任务'), true, '提示词应生成');
     assert.equal(r.prompt.includes('M-'), true, '主清单应含候选编号');
 
-    // 附件段：库里有跨项目候选时才出现；空库场景下不出现（本测试库全是本会话条目）
-    assert.equal(r.prompt.includes('需在对应项目会话处理'), false, '无跨项目候选时不应有附件段');
-    assert.equal(r.foreignCount, 0);
+    // 整理许可写入专用文件、不进提示词、不回传（对模型不可见）
+    const grantFile = join(h.dataDir, 'tidy.grant');
+    assert.equal(existsSync(grantFile), true, '应写入许可文件');
+    const token = readFileSync(grantFile, 'utf8');
+    assert.ok(token.startsWith('DTMT1.'), '许可文件应是合法 token');
+    assert.equal(r.prompt.includes(token), false, '许可原文不得出现在提示词里');
+    assert.equal(r.tidyGrant, undefined, '许可不得回传给模型');
+    assert.ok(r.prompt.includes('整理许可'), '提示词应说明许可自动生效');
+    // 方案C 的跨项目附件段已移除
+    assert.equal(r.prompt.includes('需在对应项目会话处理'), false, '不应再有跨项目附件段');
+    assert.equal(r.foreignCount, undefined, 'foreignCount 字段应已移除');
   } finally {
     h.cleanup();
   }

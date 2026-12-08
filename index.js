@@ -107,6 +107,7 @@ import {
 import { planTidy } from './lib/engine/tidy.mjs';
 import { isBackupDue, isTidyDue } from './lib/engine/schedule.mjs';
 import { canMigrate, verifyMigration, shouldSkipOnMigrate, copyTreeFiltered } from './lib/engine/migrate.mjs';
+import { createGrantSecret, issueGrant, verifyGrant } from './lib/engine/tidy-grant.mjs';
 import { checkForUpdate } from './lib/engine/update-check.mjs';
 import { parseSource } from './lib/engine/parse-source.mjs';
 import { pickTidyCandidates } from './lib/engine/pick-tidy-candidates.mjs';
@@ -305,6 +306,11 @@ function createHostService(ctx, config) {
   let tidyTimer = null;
   /** 上次备份时间（settings 里展示）。 */
   let lastBackupAt = null;
+  /**
+   * 整理许可的进程内密钥（2026-12-08）。apply 时生成一次，只存活在内存里；
+   * 不落盘、不进 git。只有整理命令签发的许可、整理类工具验证时才用得到。
+   */
+  const grantSecret = createGrantSecret();
 
   /**
    * 初始记忆库的播种结果（2026-11-11 加，治「装完空库却一声不响」）。
@@ -1164,6 +1170,30 @@ function createHostService(ctx, config) {
     };
   }
 
+  /**
+   * 整理许可：签发（2026-12-08）。只在 dtm_tidy_prompt（整理命令）触发时调用，
+   * 绑定触发会话的真实身份；许可原文嵌进提示词，整理会话凭它读写全库。
+   * 这是「整理专用放权」，日常读写隔离一行不改。
+   */
+  function issueTidyGrant(agent) {
+    const identity = agent ? identityOfSync(agent) : null;
+    const scope = identity
+      ? { project: projectOfSync(agent), agent: identity.智能体 }
+      : { project: currentProjectNameSync(), agent: currentAgentNameSync() };
+    return issueGrant({ secret: grantSecret, scope });
+  }
+
+  /**
+   * 整理许可：验证。整理类工具传 `整理许可` 时调用。
+   * 整理跨归属（项目+智能体），所以只校验身份、不校验项目；
+   * 当前会话没绑身份时只验签名+过期；绑了则要求与签发身份一致。
+   */
+  function checkTidyGrant(token, agent) {
+    const identity = agent ? identityOfSync(agent) : null;
+    const scope = identity ? { agent: identity.智能体 } : {};
+    return verifyGrant({ token, secret: grantSecret, scope });
+  }
+
   /* ---------------- 写 ---------------- */
 
   /**
@@ -1441,11 +1471,20 @@ function createHostService(ctx, config) {
     const scope = identity
       ? { project: projectOfSync(agent), agent: identity.智能体 }
       : null;
-    const project = scope ? '' : str(filter['项目']);
-    const agentName = scope ? '' : str(filter['智能体']);
+    // 整理专用放权（2026-12-08）：持有效整理许可的整理会话可读全库——
+    // 越过 project+agent 双维度归属隔离，但仍受筛选条件约束。
+    // 没有许可时 scope 照常生效：日常「通用条目共享、其余隔离」的红线一行不改。
+    // 只在工具通道（有 agent）自动读许可文件；UI 手动通道（agent=null）不受理，
+    // 避免普通浏览也变成全库可见。
+    const autoGrant = agent ? await readTidyGrantFile() : '';
+    const grantToken = str(filter['整理许可']) !== '' ? filter['整理许可'] : autoGrant;
+    const tidyGrantOk = grantToken !== '' && checkTidyGrant(grantToken, agent).ok;
+    const effectiveScope = tidyGrantOk ? null : scope;
+    const project = effectiveScope ? '' : str(filter['项目']);
+    const agentName = effectiveScope ? '' : str(filter['智能体']);
 
     const matched = records.filter((r) => {
-      if (scope && !ownershipVisible(r, scope, schema)) return false;
+      if (effectiveScope && !ownershipVisible(r, effectiveScope, schema)) return false;
       if (shape !== '' && str(r['形态']) !== shape) return false;
       if (project !== '' && str(r['项目']) !== project) return false;
       if (agentName !== '' && str(r['智能体']) !== agentName) return false;
@@ -1631,7 +1670,7 @@ function createHostService(ctx, config) {
       payload = agentOrPayload;
     }
 
-    const { 编号, id, patch, basis, who, before } = payload ?? {};
+    const { 编号, id, patch, basis, who, before, 整理许可 } = payload ?? {};
     const targetId = str(编号) || str(id);
     if (targetId === '') {
       return reject('ID_REQUIRED', '必须给出要改的条目 编号。', '编号');
@@ -1680,6 +1719,8 @@ function createHostService(ctx, config) {
     await ensureDirs(layout);
     // 跨项目整理开关（用户层配置；默认 false，红线不变）
     const allowCross = await crossProjectTidyAllowed();
+    // 整理许可：工具执行层自动读专用文件（模型看不到 token），不传也能用
+    const autoGrant = await readTidyGrantFile();
 
     // 改库前必须备份（《流程_整理》§〇 无开关）
     const backup = await backupLibrary({ libraryCsv: layout.libraryCsv, backupDir: layout.backupDir, schema, suffix: '-retag' });
@@ -1699,11 +1740,16 @@ function createHostService(ctx, config) {
         return;
       }
 
-      // 归属守卫（2026-11-12 P1-18；2026-11-19 方案A 改可写口径）：
+      // 归属守卫（2026-11-12 P1-18；2026-11-19 方案A；2026-12-08 整理许可）：
       // 工具通道只能改**自己可写**的条——公共条目（智能体=通用）放开给任何
       // 已绑定身份维护（无主资产修复），其余口径不变；跨项目写仍拒。
       // UI 通道（agent=null）是用户手动，放行。
-      if (identity && !allowCross && !ownershipWritable(records[idx], { project: projectOfSync(agent), agent: identity.智能体 }, schema)) {
+      // 整理专用放权：持有效整理许可时越过归属守卫（读写全库），日常隔离一行不改。
+      // 与 allowCrossProjectTidy 开关是 OR 关系：任一生效即放行。
+      // 许可来自工具层自动读取的专用文件（autoGrant）；显式参数仅向后兼容。
+      const grantToken = str(整理许可) !== '' ? 整理许可 : autoGrant;
+      const tidyGrantOk = grantToken !== '' && checkTidyGrant(grantToken, agent).ok;
+      if (identity && !allowCross && !tidyGrantOk && !ownershipWritable(records[idx], { project: projectOfSync(agent), agent: identity.智能体 }, schema)) {
         outcome = { ok: false, errors: [{ code: 'OWNERSHIP_DENIED', field: '编号', message: `条目 ${targetId} 不属于当前项目/身份，无权修改。` }] };
         return;
       }
@@ -1844,6 +1890,7 @@ function createHostService(ctx, config) {
     const { schema } = await loadConfigs();
     await ensureDirs(layout);
     const allowCross = await crossProjectTidyAllowed();
+    const autoGrant = await readTidyGrantFile();
 
     const backup = await backupLibrary({ libraryCsv: layout.libraryCsv, backupDir: layout.backupDir, schema, suffix: '-supersede' });
     if (!backup.ok) return { ...fail(backup.errors, 'BACKUP_FAILED'), backupErrors: backup.errors };
@@ -1858,10 +1905,13 @@ function createHostService(ctx, config) {
         return;
       }
 
-      // 归属守卫（2026-11-12 P1-18；2026-11-19 方案A 改可写口径）：
+      // 归属守卫（2026-11-12 P1-18；2026-11-19 方案A；2026-12-08 整理许可）：
       // 只能顶替**自己可写**的条——公共条目放开给任何已绑定身份（无主资产修复）。
+      // 整理专用放权：持有效整理许可时越过归属守卫；与 allowCross 开关 OR 关系。
       const scope = { project: projectOfSync(agent), agent: identity.智能体 };
-      if (!allowCross && !ownershipWritable(records[idx], scope, schema)) {
+      const grantToken = str(input['整理许可']) !== '' ? input['整理许可'] : autoGrant;
+      const tidyGrantOk = grantToken !== '' && checkTidyGrant(grantToken, agent).ok;
+      if (!allowCross && !tidyGrantOk && !ownershipWritable(records[idx], scope, schema)) {
         outcome = { ok: false, errors: [{ code: 'OWNERSHIP_DENIED', field: '旧编号', message: `条目 ${oldId} 不属于当前项目/身份，无权顶替。` }] };
         return;
       }
@@ -1911,7 +1961,7 @@ function createHostService(ctx, config) {
   }
 
   /** 归档：标 `已归档`，行不删。属整理动作。 */
-  async function archiveEntry(agent, { 编号, id, basis } = {}) {
+  async function archiveEntry(agent, { 编号, id, basis, 整理许可 } = {}) {
     const identity = identityOfSync(agent);
     if (!identity) return unboundResult();
 
@@ -1924,6 +1974,7 @@ function createHostService(ctx, config) {
     const { schema } = await loadConfigs();
     await ensureDirs(layout);
     const allowCross = await crossProjectTidyAllowed();
+    const autoGrant = await readTidyGrantFile();
 
     let outcome;
     await withFileLock(layout.lockFile, async () => {
@@ -1935,7 +1986,10 @@ function createHostService(ctx, config) {
       }
       // 归属守卫（2026-11-12 P1-18；2026-11-19 方案A 改可写口径）：
       // 只能归档**自己可写**的条——公共条目放开给任何已绑定身份（无主资产修复）。
-      if (!allowCross && !ownershipWritable(records[idx], { project: projectOfSync(agent), agent: identity.智能体 }, schema)) {
+      // 整理专用放权：持有效整理许可时越过归属守卫；与 allowCross 开关 OR 关系。
+      const grantToken = str(整理许可) !== '' ? 整理许可 : autoGrant;
+      const tidyGrantOk = grantToken !== '' && checkTidyGrant(grantToken, agent).ok;
+      if (!allowCross && !tidyGrantOk && !ownershipWritable(records[idx], { project: projectOfSync(agent), agent: identity.智能体 }, schema)) {
         outcome = { ok: false, errors: [{ code: 'OWNERSHIP_DENIED', field: '编号', message: `条目 ${targetId} 不属于当前项目/身份，无权归档。` }] };
         return;
       }
@@ -2573,7 +2627,19 @@ function createHostService(ctx, config) {
    * ---------------------------------------------------------------- */
 
   /** 生成整理提示词。 */
-  async function tidyPrompt({ limit } = {}) {
+  async function tidyPrompt(agentOrArgs, argsArg) {
+    // 两种调用形状（与 listEntries 同一判别法）：
+    //   · 工具侧：tidyPrompt(agent, { limit }) —— 需要真实身份来签发整理许可
+    //   · UI/直调：tidyPrompt({ limit })        —— 没有 agent，用最近绑定名兜底
+    let agent = agentOrArgs;
+    let args = argsArg;
+    if (argsArg === undefined && agentOrArgs && typeof agentOrArgs === 'object' && !agentOrArgs.session) {
+      agent = null;
+      args = agentOrArgs;
+    }
+    args = args ?? {};
+    const { limit } = args;
+
     const { layout } = await resolveLayout();
     const { schema } = await loadConfigs();
     const { records } = await readLibraryCsv(layout.libraryCsv, schema);
@@ -2590,53 +2656,54 @@ function createHostService(ctx, config) {
     const cap = Number(limit);
     const picked = pickTidyCandidates({
       records,
-      limit: 0, // 先不截断：分完可写/不可写再各自套上限（方案C，2026-11-19）
+      limit: 0,
       tagRules: rules?.write ?? rules,
     });
 
-    // ── 方案 C（2026-11-19 派单）：候选按「当前绑定作用域可写」过滤 ──
-    // 旧版把全库候选一把给：用户复制到新会话后，属于别的项目的条目 retag
-    // 必报 OWNERSHIP_DENIED，16 条候选 14 条做不了——清单本身成了废纸。
-    // 现在生成时就知道谁是谁：
-    //   · 可写（当前项目/公共条目）→ 主清单，模型逐条处理
-    //   · 不可写（别的项目的专属条目）→ 附件清单，明确「需在对应项目会话处理」
-    // 注意：tidyPrompt 不接收 agent（生成的是给用户复制的文本，不是本会话执行），
-    // 所以这里用「最近绑定身份 + 当前工作目录」做口径——与新会话绑定后的
-    // 视角一致（同一用户同一目录才会复制这份提示词）。
-    const view = {
-      project: currentProjectNameSync(),
-      agent: currentAgentNameSync(),
-    };
-    const allowCross = await crossProjectTidyAllowed();
-    const writable = [];
-    const foreign = [];
-    for (const c of picked.candidates) {
-      const rec = records.find((r) => str(r['编号']) === c['编号']);
-      if (!rec) continue;
-      if (allowCross || ownershipWritable(rec, view, schema)) writable.push(c);
-      else foreign.push({ ...c, 归属: `${rec['项目'] || '通用'}/${rec['智能体'] || '通用'}` });
-    }
+    // ── 整理专用放权（2026-12-08）：整理面向整库，候选按全库给 ──
+    // 旧版（方案C）按「当前作用域可写」分拣，跨归属的甩进附件清单——
+    // 但整理就是要处理这些条目（合并/总结成通用条目），且现在有了整理许可，
+    // 新会话凭许可可读写全库，所以全库候选统一进主清单。
+    // 签发整理许可：只在整理命令触发时产生，绑身份、24h 过期、进程内密钥。
+    // 许可**写入专用文件**（权限 600），不进提示词正文——模型看不到 token；
+    // 整理类工具执行时由工具层自动读文件注入，模型无需也不能传 token。
+    const grant = issueTidyGrant(agent);
+    const { layout: grantLayout } = await resolveLayout();
+    await fsp.mkdir(grantLayout.dataDir, { recursive: true });
+    const grantFile = path.join(grantLayout.dataDir, 'tidy.grant');
+    await fsp.writeFile(grantFile, grant.token, { encoding: 'utf8', mode: 0o600 });
 
-    // 各自套上限：主清单最多 cap 条（默认 20），附件清单只报编号不占主配额
-    const writableCapped = Number.isFinite(cap) && cap > 0 ? writable.slice(0, cap) : writable;
-    const truncated = Number.isFinite(cap) && cap > 0 && writable.length > cap;
+    const capped = Number.isFinite(cap) && cap > 0 ? picked.candidates.slice(0, cap) : picked.candidates;
+    const truncated = Number.isFinite(cap) && cap > 0 && picked.candidates.length > cap;
 
     const prompt = renderTidyPrompt({
-      candidates: writableCapped,
+      candidates: capped,
       stats: picked.stats,
       truncated,
-      foreignCandidates: foreign,
+      grantExpiresAt: grant.expiresAt,
     });
     return {
       ok: true,
       prompt,
       stats: picked.stats,
       truncated,
-      // 方案 C 附带：分拣结果也让调用方（工具层）可见
-      foreignCount: foreign.length,
-      // 明确告诉模型：这是给用户复制的，不是让你执行的
       readOnly: true,
     };
+  }
+
+  /**
+   * 读取整理许可文件（2026-12-08）：供整理类工具在**工具执行层**自动注入。
+   * 模型不能通过任何 dtm_* 工具读到这个 token——本方法不注册为工具。
+   * 文件不存在/读不到 → 返回空串（等于没有许可，日常隔离照旧）。
+   */
+  async function readTidyGrantFile() {
+    try {
+      const { layout } = await resolveLayout();
+      const raw = await fsp.readFile(path.join(layout.dataDir, 'tidy.grant'), 'utf8');
+      return str(raw);
+    } catch {
+      return '';
+    }
   }
 
   /** 生成合并提示词（解析外来文件，不改库）。 */

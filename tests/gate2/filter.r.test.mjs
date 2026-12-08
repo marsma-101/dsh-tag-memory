@@ -1,4 +1,4 @@
-/**
+﻿/**
  * filter.r.test — 筛选字段名跨模块一致
  *
  * ============ 这条测试防的是真实事故（用户报告，2026-11-06） ============
@@ -86,7 +86,10 @@ test('R1 【关键】宿主 listEntries 读的每个筛选键，客户端 query 
 
   // 分页键是英文（offset/limit），不参与筛选条件比对
   const pagination = ['offset', 'limit', 'page', 'pageSize']
-  const needed = hostKeys.filter((k) => !pagination.includes(k))
+  // 权限键不是筛选条件：整理许可（2026-12-02）只在工具通道传，
+  // UI 客户端是用户手动通道、不经过归属隔离，不该也不需要发这个键。
+  const permissionKeys = ['整理许可']
+  const needed = hostKeys.filter((k) => !pagination.includes(k) && !permissionKeys.includes(k))
 
   const missing = needed.filter((k) => !clientKeys.includes(k))
   assert.deepEqual(

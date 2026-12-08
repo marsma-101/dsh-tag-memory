@@ -455,12 +455,14 @@ function executeMerge(ctx) {
  * 模型会把它展示给用户复制；用户在新会话里粘贴后由那个会话的模型执行。
  * 这两个方法不改库，所以不需要备份，也不怕误调。
  */
-function executePromptTool(ctx, hostMethod, argBuilder) {
-  return async (args) => {
+function executePromptTool(ctx, hostMethod, argBuilder, { withAgent = false } = {}) {
+  return async (args, exec) => {
     const h = requireHost(ctx);
     if (!h.ok) return h.result;
 
-    const r = await callHost(h.host, hostMethod, [argBuilder(args)]);
+    // tidyPrompt 需要触发会话的真实身份来签发整理许可；mergePrompt 不需要。
+    const callArgs = withAgent ? [agentOf(exec), argBuilder(args)] : [argBuilder(args)];
+    const r = await callHost(h.host, hostMethod, callArgs);
     if (!r.ok) return r;
     const out = r.result;
     return {
@@ -525,7 +527,7 @@ export function registerTools(ctx, domain, options = {}) {
     dtm_records: executeRecords(ctx),
     dtm_export: executeExport(ctx),
     dtm_merge: executeMerge(ctx),
-    dtm_tidy_prompt: executePromptTool(ctx, 'tidyPrompt', (args) => ({ limit: args.limit })),
+    dtm_tidy_prompt: executePromptTool(ctx, 'tidyPrompt', (args) => ({ limit: args.limit }), { withAgent: true }),
     dtm_merge_prompt: executePromptTool(ctx, 'mergePrompt', (args) => ({ path: args.path })),
   };
 
