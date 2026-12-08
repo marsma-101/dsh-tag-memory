@@ -935,6 +935,24 @@ function createHostService(ctx, config) {
   }
 
   /**
+   * 是否允许工具通道跨项目整理（retag/archive/supersede，2026-12-08）。
+   *
+   * 默认 false —— 跨项目写仍是红线（防上下文污染，见 ownershipWritable 注释）。
+   * 只有用户在 `$DSH_HOME/tag-memory-location.json` 里显式写
+   * `allowCrossProjectTidy: true` 才放开；模型无法自行打开（配置文件是用户层）。
+   * 放开仅影响「可写归属判定」，不动只读可见性、不动字段只读约束。
+   */
+  async function crossProjectTidyAllowed() {
+    try {
+      const raw = await fsp.readFile(locationFile(), 'utf8');
+      const obj = JSON.parse(raw);
+      return obj?.allowCrossProjectTidy === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * 记录一次迁移：把旧目录写进 history，current 指向新目录。
    *
    * `backupDir` 不动——用户可能已经把备份独立配置了，迁移数据目录不该顺带改备份位置。
@@ -1660,6 +1678,8 @@ function createHostService(ctx, config) {
     const { layout } = await resolveLayout();
     const { schema } = await loadConfigs();
     await ensureDirs(layout);
+    // 跨项目整理开关（用户层配置；默认 false，红线不变）
+    const allowCross = await crossProjectTidyAllowed();
 
     // 改库前必须备份（《流程_整理》§〇 无开关）
     const backup = await backupLibrary({ libraryCsv: layout.libraryCsv, backupDir: layout.backupDir, schema, suffix: '-retag' });
@@ -1683,7 +1703,7 @@ function createHostService(ctx, config) {
       // 工具通道只能改**自己可写**的条——公共条目（智能体=通用）放开给任何
       // 已绑定身份维护（无主资产修复），其余口径不变；跨项目写仍拒。
       // UI 通道（agent=null）是用户手动，放行。
-      if (identity && !ownershipWritable(records[idx], { project: projectOfSync(agent), agent: identity.智能体 }, schema)) {
+      if (identity && !allowCross && !ownershipWritable(records[idx], { project: projectOfSync(agent), agent: identity.智能体 }, schema)) {
         outcome = { ok: false, errors: [{ code: 'OWNERSHIP_DENIED', field: '编号', message: `条目 ${targetId} 不属于当前项目/身份，无权修改。` }] };
         return;
       }
@@ -1823,6 +1843,7 @@ function createHostService(ctx, config) {
     const { layout } = await resolveLayout();
     const { schema } = await loadConfigs();
     await ensureDirs(layout);
+    const allowCross = await crossProjectTidyAllowed();
 
     const backup = await backupLibrary({ libraryCsv: layout.libraryCsv, backupDir: layout.backupDir, schema, suffix: '-supersede' });
     if (!backup.ok) return { ...fail(backup.errors, 'BACKUP_FAILED'), backupErrors: backup.errors };
@@ -1840,7 +1861,7 @@ function createHostService(ctx, config) {
       // 归属守卫（2026-11-12 P1-18；2026-11-19 方案A 改可写口径）：
       // 只能顶替**自己可写**的条——公共条目放开给任何已绑定身份（无主资产修复）。
       const scope = { project: projectOfSync(agent), agent: identity.智能体 };
-      if (!ownershipWritable(records[idx], scope, schema)) {
+      if (!allowCross && !ownershipWritable(records[idx], scope, schema)) {
         outcome = { ok: false, errors: [{ code: 'OWNERSHIP_DENIED', field: '旧编号', message: `条目 ${oldId} 不属于当前项目/身份，无权顶替。` }] };
         return;
       }
@@ -1902,6 +1923,7 @@ function createHostService(ctx, config) {
     const { layout } = await resolveLayout();
     const { schema } = await loadConfigs();
     await ensureDirs(layout);
+    const allowCross = await crossProjectTidyAllowed();
 
     let outcome;
     await withFileLock(layout.lockFile, async () => {
@@ -1913,7 +1935,7 @@ function createHostService(ctx, config) {
       }
       // 归属守卫（2026-11-12 P1-18；2026-11-19 方案A 改可写口径）：
       // 只能归档**自己可写**的条——公共条目放开给任何已绑定身份（无主资产修复）。
-      if (!ownershipWritable(records[idx], { project: projectOfSync(agent), agent: identity.智能体 }, schema)) {
+      if (!allowCross && !ownershipWritable(records[idx], { project: projectOfSync(agent), agent: identity.智能体 }, schema)) {
         outcome = { ok: false, errors: [{ code: 'OWNERSHIP_DENIED', field: '编号', message: `条目 ${targetId} 不属于当前项目/身份，无权归档。` }] };
         return;
       }
@@ -2585,12 +2607,13 @@ function createHostService(ctx, config) {
       project: currentProjectNameSync(),
       agent: currentAgentNameSync(),
     };
+    const allowCross = await crossProjectTidyAllowed();
     const writable = [];
     const foreign = [];
     for (const c of picked.candidates) {
       const rec = records.find((r) => str(r['编号']) === c['编号']);
       if (!rec) continue;
-      if (ownershipWritable(rec, view, schema)) writable.push(c);
+      if (allowCross || ownershipWritable(rec, view, schema)) writable.push(c);
       else foreign.push({ ...c, 归属: `${rec['项目'] || '通用'}/${rec['智能体'] || '通用'}` });
     }
 
