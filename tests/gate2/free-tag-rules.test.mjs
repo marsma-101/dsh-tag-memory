@@ -122,6 +122,24 @@ test('T4 要点确实进了两个工具的 自由标签 参数 description', () 
   }
 })
 
+test('T4c 受控词表提示(vocabHint)渲染进读写两侧 description（2026-12-08）', () => {
+  clearTagRulesCache();
+  const defs = buildToolDefs({ shapes: ['技能'], stabilities: ['观察'], statuses: ['生效'] });
+  const wDesc = defs.find((d) => d.name === 'dtm_write').parameters['自由标签'].description;
+  const rDesc = defs.find((d) => d.name === 'dtm_recall').parameters['自由标签'].description;
+  // 读写两端都要看到「用规范词/别自造同义词」这句，才能在同一批词上对话
+  for (const [side, desc] of [['写', wDesc], ['读', rDesc]]) {
+    assert.ok(desc.includes('受控词表') || desc.includes('规范词'), `${side}侧缺受控词表提示：${desc}`);
+    assert.ok(desc.includes('自造同义') || desc.includes('归一'), `${side}侧缺同义归一提示：${desc}`);
+  }
+  // 受控词表文件存在、结构完整
+  const vocab = JSON.parse(fs.readFileSync(path.join(PACKAGE_DIR, 'lib', 'engine', 'templates', 'controlled-vocab.json'), 'utf8'));
+  assert.ok(vocab._groups && Object.keys(vocab._groups).length >= 5, '受控词表应有分组');
+  const allWords = Object.values(vocab._groups).flat();
+  assert.ok(allWords.length >= 60, '受控词表应收录足够多的规范词');
+  assert.equal(new Set(allWords).size, allWords.length, '受控词表内不得有重复词');
+})
+
 test('T4b 精简后仍保留全部取值域与省略语义（防误用）', () => {
   const defs = buildToolDefs({ shapes: ['技能', '流程'], stabilities: ['观察', '稳定'], statuses: ['生效'] });
   const byName = (n) => defs.find((d) => d.name === n);

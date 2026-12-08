@@ -240,6 +240,10 @@ export function renderTagRules(side, rules = freeTagRulesFor()) {
   if (r.howMany) parts.push(r.howMany);
   if (r.withShape) parts.push(r.withShape);
   if (r.onEmpty) parts.push(r.onEmpty);
+  // 受控词表提示（2026-12-08）：读写两侧都拼上，让两端在同一批规范词上对话。
+  // 顶层 vocabHint 一次配置，两侧共用；读不到就跳过，不影响既有行为。
+  const vocabHint = rules?.vocabHint;
+  if (typeof vocabHint === 'string' && vocabHint !== '') parts.push(vocabHint);
   return parts.join('；');
 }
 

@@ -224,6 +224,39 @@ test('E8 等价表归一双向生效：发版≈上线≈deploy，query 侧与�
 })
 
 /* ------------------------------------------------------------------ *
+ * E8b 大小写不敏感归一（2026-12-08）
+ * ------------------------------------------------------------------ */
+test('E8b 大小写变体折叠：PrivHub/privhub、GitHub/github 应撞上（即使不在等价表里）', () => {
+  const eq = buildEquivalenceIndex({ groups: [] }) // 空等价表，纯靠大小写折叠
+
+  // 条目侧大写、query 侧小写
+  const a = computeHit(['privhub'], ['PrivHub'], eq)
+  assert.equal(a.hit.length, 1, `PrivHub/privhub 应折叠撞上，实际 ${JSON.stringify(a)}`)
+
+  // 反向
+  const b = computeHit(['GITHUB'], ['github'], eq)
+  assert.equal(b.hit.length, 1, 'GitHub/github 大小写不敏感，双向都应撞上')
+
+  // 归一结果稳定可复现：同一词不同写法归一后相同
+  assert.equal(eq.canonicalOf('Codex'), eq.canonicalOf('codex'))
+  assert.equal(eq.canonicalOf('DSH'), eq.canonicalOf('dsh'))
+
+  // 反证：不同词不因大小写而误撞
+  const c = computeHit(['privhub'], ['priv'], eq)
+  assert.equal(c.hit.length, 0, '不同词不得因大小写归一而误撞')
+})
+
+test('E8b2 大小写折叠与等价表叠加：新增同义组双向生效', () => {
+  const eq = buildEquivalenceIndex({ groups: [['踩坑', '坑'], ['规矩', '规则'], ['决策', '决定']] })
+  assert.equal(computeHit(['坑'], ['踩坑'], eq).hit.length, 1, '坑≈踩坑')
+  assert.equal(computeHit(['规则'], ['规矩'], eq).hit.length, 1, '规则≈规矩')
+  assert.equal(computeHit(['决定'], ['决策'], eq).hit.length, 1, '决定≈决策')
+  // 大小写 + 同义叠加：英文同义词的大小写变体也应撞
+  const eq2 = buildEquivalenceIndex({ groups: [['subagent', '子智能体']] })
+  assert.equal(computeHit(['SUBAGENT'], ['子智能体'], eq2).hit.length, 1, '大小写+同义叠加仍生效')
+})
+
+/* ------------------------------------------------------------------ *
  * E9 两边都空
  * ------------------------------------------------------------------ */
 test('E9 条目标签空 + query 标签空 → e_ratio=0、q_ratio=0，标签分 0，不抛错', () => {
