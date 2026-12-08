@@ -98,11 +98,26 @@ export function clearVocabCache() {
  * @returns {string} 形如「受控候选词（按层挑 1~3 个；专有名词照实写）：\n通信/监听：…\n…」
  */
 export function renderLayeredVocab(vocab = controlledVocabFor()) {
-  if (!vocab?._groups) return '';
-  const groups = Object.entries(vocab._groups).filter(([, words]) => Array.isArray(words) && words.length > 0);
-  if (groups.length === 0) return '';
-  const lines = groups.map(([name, words]) => `${name}：${words.join('、')}`);
-  const header = '受控候选词（写/读都按层挑：写时首词取类名、其余取动作/对象词；读时逐层挑 1~3 个精准词；专有名词照实写，编号按规则）：';
+  // v3：dimensions = { name: { desc, words } }；兼容旧 _groups = { name: [words] }
+  let entries;
+  if (vocab?.dimensions && typeof vocab.dimensions === 'object') {
+    entries = Object.entries(vocab.dimensions)
+      .filter(([, d]) => d && Array.isArray(d.words) && d.words.length > 0)
+      .map(([name, d]) => [name, d.desc, d.words]);
+  } else if (vocab?._groups && typeof vocab._groups === 'object') {
+    entries = Object.entries(vocab._groups)
+      .filter(([, words]) => Array.isArray(words) && words.length > 0)
+      .map(([name, words]) => [name, '', words]);
+  } else {
+    return '';
+  }
+  if (entries.length === 0) return '';
+  // 每维一行「维度名(简述)：词1、词2…」；简述让模型知道何时该用这一维。
+  const lines = entries.map(([name, desc, words]) => {
+    const d = typeof desc === 'string' && desc.trim() !== '' ? `（${desc.trim()}）` : '';
+    return `${name}${d}：${words.join('、')}`;
+  });
+  const header = '自由标签语义维度（读写都按维挑词：先判涉及哪些维度，只对相关维度挑1~2词，不涉及就略过；总数控制在约20个内。主体/角色不在维度内；固定列词默认不写、作工具/主题时例外）：';
   return `${header}\n${lines.join('\n')}`;
 }
 

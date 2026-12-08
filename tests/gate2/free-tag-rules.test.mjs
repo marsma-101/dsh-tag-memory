@@ -132,7 +132,7 @@ test('T4c 受控词表提示(vocabHint)渲染进读写两侧 description（2026-
   const rDesc = defs.find((d) => d.name === 'dtm_recall').parameters['自由标签'].description;
   // 读写两端都要看到「用规范词/别自造同义词」这句，才能在同一批词上对话
   for (const [side, desc] of [['写', wDesc], ['读', rDesc]]) {
-    assert.ok(desc.includes('受控词表') || desc.includes('规范词'), `${side}侧缺受控词表提示：${desc}`);
+    assert.ok(desc.includes('维度') || desc.includes('规范词'), `${side}侧缺维度/规范词提示：${desc}`);
     assert.ok(desc.includes('自造同义') || desc.includes('归一'), `${side}侧缺同义归一提示：${desc}`);
   }
   // 受控词表文件存在、结构完整
@@ -141,32 +141,40 @@ test('T4c 受控词表提示(vocabHint)渲染进读写两侧 description（2026-
   assert.ok(wDesc.includes('内部代号') || wDesc.includes('M-2026'), '写侧要写明内部编号不写标签');
 
   const vocab = JSON.parse(fs.readFileSync(path.join(PACKAGE_DIR, 'lib', 'engine', 'templates', 'controlled-vocab.json'), 'utf8'));
-  assert.equal(vocab.version, 2, '受控词表应为查询侧重建版(v2)');
+  assert.equal(vocab.version, 3, '受控词表应为多维语义版(v3)');
   assert.ok(vocab._numberPolicy && vocab._numberPolicy.keep && vocab._numberPolicy.restrict, '受控词表应含编号策略');
-  assert.ok(vocab._groups && Object.keys(vocab._groups).length >= 5, '受控词表应有分组');
-  const allWords = Object.values(vocab._groups).flat();
-  assert.ok(allWords.length >= 60, '受控词表应收录足够多的规范词');
-  assert.equal(new Set(allWords).size, allWords.length, '受控词表内不得有重复词');
+  const dims = vocab.dimensions;
+  assert.ok(dims && Object.keys(dims).length >= 18, '受控词表应含近20个语义维度');
+  for (const [name, d] of Object.entries(dims)) {
+    assert.ok(typeof d.desc === 'string' && d.desc.length > 5, `维度「${name}」必须有独立描述`);
+    assert.ok(Array.isArray(d.words) && d.words.length > 0, `维度「${name}」必须有代表词`);
+  }
+  assert.equal(Object.keys(dims).includes('主体角色'), false, '不应有主体/角色维度（读时无法预知涉及谁）');
 })
 
-test('T4d 分层候选词表渲染：读侧可见、写侧有指引、体积可控（2026-12-08）', () => {
+test('T4d 语义维度词表渲染：读侧可见、写侧有指引、每维带描述（2026-12-08）', () => {
   clearVocabCache();
   const layered = renderLayeredVocab();
-  // 8 个分层块都在，且带「按层挑」的渐进披露指令
-  assert.ok(layered.includes('受控候选词') && layered.includes('按层挑'), '要有分层选词指令');
-  for (const g of ['通信/监听', '发版/依赖', '网络/代理', '工作组织', '前端/UI', '数据/存储', '问题/现象', '工具/平台']) {
-    assert.ok(layered.includes(g), `缺分层块「${g}」`);
+  // 带「按维挑词」指令，且每个维度名与描述都在
+  assert.ok(layered.includes('语义维度') && layered.includes('按维挑词'), '要有按维挑词指令');
+  const vocab = controlledVocabFor();
+  for (const [name, d] of Object.entries(vocab.dimensions)) {
+    assert.ok(layered.includes(name), `缺维度「${name}」`);
+    assert.ok(layered.includes(d.desc), `维度「${name}」的描述没渲染出来`);
   }
-  // 体积可控：分层词表本身应 < 3KB（约 350 token），不与 3KB 网络叠加爆炸
-  assert.ok(Buffer.byteLength(layered, 'utf8') < 3000, `分层词表过大：${Buffer.byteLength(layered, 'utf8')} bytes`);
+  // 体积：19 维带描述，放宽到 <8KB（仍远小于把全库网络双份注入的浪费）
+  assert.ok(Buffer.byteLength(layered, 'utf8') < 8000, `维度词表过大：${Buffer.byteLength(layered, 'utf8')} bytes`);
 
   const defs = buildToolDefs({ shapes: ['技能'], stabilities: ['观察'], statuses: ['生效'] });
   const rDesc = defs.find((d) => d.name === 'dtm_recall').parameters['自由标签'].description;
   const wDesc = defs.find((d) => d.name === 'dtm_write').parameters['自由标签'].description;
-  // 读侧拼进分层词表（渐进披露），写侧只给一句指引（去重，不双份）
-  assert.ok(rDesc.includes('受控候选词') && rDesc.includes('按层挑'), '读侧要含分层候选词');
+  // 读侧拼进维度词表，写侧只给一句指引（去重，不双份）
+  assert.ok(rDesc.includes('语义维度') && rDesc.includes('按维挑词'), '读侧要含维度词表');
   assert.ok(wDesc.includes('分层候选词表') && wDesc.includes('dtm_recall'), '写侧要指引去 dtm_recall 看词表');
-  assert.equal(wDesc.includes('受控候选词'), false, '写侧不得重复渲染整张词表（token 去重）');
+  // 写侧只有指引与简短提示，不得渲染任何一整行维度词表（含「：」+多词的维度行）
+  for (const [name, d] of Object.entries(vocab.dimensions)) {
+    assert.equal(wDesc.includes(`${name}：${d.words.slice(0, 2).join('、')}`), false, `写侧不得重复渲染维度「${name}」的词表`);
+  }
 
   // 读不到表时渲染空串，不抛错
   assert.equal(renderLayeredVocab({}), '');
