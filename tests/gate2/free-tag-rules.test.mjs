@@ -17,8 +17,11 @@ import { apply as applyPreset } from '../../preset/index.js';
 import {
   buildToolDefs,
   renderTagRules,
+  renderLayeredVocab,
+  controlledVocabFor,
   freeTagRulesFor,
   clearTagRulesCache,
+  clearVocabCache,
   TOOL_NAMES,
 } from '../../preset/tool-defs.js';
 import { renderInjection } from '../../preset/prompt.js';
@@ -144,6 +147,30 @@ test('T4c 受控词表提示(vocabHint)渲染进读写两侧 description（2026-
   const allWords = Object.values(vocab._groups).flat();
   assert.ok(allWords.length >= 60, '受控词表应收录足够多的规范词');
   assert.equal(new Set(allWords).size, allWords.length, '受控词表内不得有重复词');
+})
+
+test('T4d 分层候选词表渲染：读侧可见、写侧有指引、体积可控（2026-12-08）', () => {
+  clearVocabCache();
+  const layered = renderLayeredVocab();
+  // 8 个分层块都在，且带「按层挑」的渐进披露指令
+  assert.ok(layered.includes('受控候选词') && layered.includes('按层挑'), '要有分层选词指令');
+  for (const g of ['通信/监听', '发版/依赖', '网络/代理', '工作组织', '前端/UI', '数据/存储', '问题/现象', '工具/平台']) {
+    assert.ok(layered.includes(g), `缺分层块「${g}」`);
+  }
+  // 体积可控：分层词表本身应 < 3KB（约 350 token），不与 3KB 网络叠加爆炸
+  assert.ok(Buffer.byteLength(layered, 'utf8') < 3000, `分层词表过大：${Buffer.byteLength(layered, 'utf8')} bytes`);
+
+  const defs = buildToolDefs({ shapes: ['技能'], stabilities: ['观察'], statuses: ['生效'] });
+  const rDesc = defs.find((d) => d.name === 'dtm_recall').parameters['自由标签'].description;
+  const wDesc = defs.find((d) => d.name === 'dtm_write').parameters['自由标签'].description;
+  // 读侧拼进分层词表（渐进披露），写侧只给一句指引（去重，不双份）
+  assert.ok(rDesc.includes('受控候选词') && rDesc.includes('按层挑'), '读侧要含分层候选词');
+  assert.ok(wDesc.includes('分层候选词表') && wDesc.includes('dtm_recall'), '写侧要指引去 dtm_recall 看词表');
+  assert.equal(wDesc.includes('受控候选词'), false, '写侧不得重复渲染整张词表（token 去重）');
+
+  // 读不到表时渲染空串，不抛错
+  assert.equal(renderLayeredVocab({}), '');
+  assert.equal(renderLayeredVocab(null), '');
 })
 
 test('T4b 精简后仍保留全部取值域与省略语义（防误用）', () => {

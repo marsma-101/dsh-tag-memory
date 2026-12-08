@@ -64,6 +64,48 @@ export function clearTagRulesCache() {
   tagRulesCache = { mtimeMs: -1, value: null };
 }
 
+let vocabCache = { mtimeMs: -1, value: null };
+
+/**
+ * 读受控词表（controlled-vocab.json），同步、mtime 缓存、读不到返回 null（绝不抛错）。
+ * 与 freeTagRulesFor 同款——本模块被测试直接 import，buildToolDefs 契约要求无表也能工作。
+ */
+export function controlledVocabFor() {
+  try {
+    const file = path.join(TEMPLATE_DIR, 'controlled-vocab.json');
+    const stat = fs.statSync(file);
+    if (stat.mtimeMs === vocabCache.mtimeMs) return vocabCache.value;
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    vocabCache = { mtimeMs: stat.mtimeMs, value };
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+/** 仅测试用：清受控词表缓存。 */
+export function clearVocabCache() {
+  vocabCache = { mtimeMs: -1, value: null };
+}
+
+/**
+ * 把受控词表渲染成分层候选词文本（渐进式披露：按块给词，模型逐层挑）。
+ *
+ * 为什么只渲染一份到 dtm_recall：模型能看到所有工具 description，读侧这份
+ * 写侧同样可见；双份是每步固定 token 浪费（与 2026-11-17 网络去重的同理）。
+ *
+ * @param {object} [vocab]  controlled-vocab.json；不给则现读
+ * @returns {string} 形如「受控候选词（按层挑 1~3 个；专有名词照实写）：\n通信/监听：…\n…」
+ */
+export function renderLayeredVocab(vocab = controlledVocabFor()) {
+  if (!vocab?._groups) return '';
+  const groups = Object.entries(vocab._groups).filter(([, words]) => Array.isArray(words) && words.length > 0);
+  if (groups.length === 0) return '';
+  const lines = groups.map(([name, words]) => `${name}：${words.join('、')}`);
+  const header = '受控候选词（写/读都按层挑：写时首词取类名、其余取动作/对象词；读时逐层挑 1~3 个精准词；专有名词照实写，编号按规则）：';
+  return `${header}\n${lines.join('\n')}`;
+}
+
 /* ------------------------------------------------------------------ *
  * 标签共现网络（用户裁定 2026-11-11：这才是 wiki 的正确形态）
  *
@@ -319,6 +361,7 @@ const DEFS = [
           // 的固定浪费，见 积分消耗诊断-2026-11-17.md §3 问题 2）。模型能同时看到
           // 所有工具的 description，dtm_recall 描述里的网络对写侧同样可见，无需重复。
           `${renderTagRules('write')} 召回主信号；程序做交集匹配，同义词由等价表归一。`
+          + (ctx?.vocabText ? '\n\n分层候选词表见 dtm_recall 工具描述（写时按层挑词，首词取类名）。' : '')
           + (ctx?.networkText ? '\n\n现有标签网络见 dtm_recall 工具描述。' : ''),
       },
       // 注意：**没有 `稳定性` 参数**（2026-11-08 硬性裁定）。
@@ -359,6 +402,7 @@ const DEFS = [
           // 「规矩|源码|生产端|同步|边界|改动落点」是一组，于是知道该用「源码」。
           // 库读不到时 networkText 为空串，描述自动退回原样，不影响工具可用。
           `${renderTagRules('read')} 直接给数组，不要给自然语言。留空=浏览该形态全部。`
+          + (ctx?.vocabText ? `\n\n${ctx.vocabText}` : '')
           + (ctx?.networkText ? `\n\n现有标签网络（每行一条记忆的标签，同行即相关；按它挑词）：\n${ctx.networkText}` : ''),
       },
     }),
@@ -605,11 +649,13 @@ export function buildToolDefs(domain, { libraryCsv, view } = {}) {
 
   // 网络是可选增强：算不出来就空串，绝不因为读库失败让工具注册失败。
   const networkText = renderNetworkFromLibrary(libraryCsv, view);
+  // 分层候选词表（2026-12-08）：只读 dtm_recall 一份，写侧靠"见 dtm_recall"共享。
+  const vocabText = renderLayeredVocab();
 
   return DEFS.map((def) => ({
     name: def.name,
     when: def.when,
     description: def.description,
-    parameters: def.params(d, { networkText }),
+    parameters: def.params(d, { networkText, vocabText }),
   }));
 }
