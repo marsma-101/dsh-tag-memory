@@ -1,6 +1,6 @@
 {
   "name": "dsh-tag-memory",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "type": "module",
   "description": "Tag-based long-term memory for DSH agents.",
   "keywords": [
@@ -42,7 +42,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "标签字典.md"
+    "标签字典.md",
+    "CHANGELOG.md"
   ],
   "engines": {
     "dsh": ">=0.2.2-rc.1"
