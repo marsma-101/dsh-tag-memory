@@ -141,10 +141,22 @@ test('T4c 受控词表提示(vocabHint)渲染进读写两侧 description（2026-
   assert.ok(wDesc.includes('内部代号') || wDesc.includes('M-2026'), '写侧要写明内部编号不写标签');
 
   const vocab = JSON.parse(fs.readFileSync(path.join(PACKAGE_DIR, 'lib', 'engine', 'templates', 'controlled-vocab.json'), 'utf8'));
-  assert.equal(vocab.version, 3, '受控词表应为多维语义版(v3)');
+  assert.equal(vocab.version, 4, '受控词表应为排他说明版(v4)');
   assert.ok(vocab._numberPolicy && vocab._numberPolicy.keep && vocab._numberPolicy.restrict, '受控词表应含编号策略');
   const dims = vocab.dimensions;
-  assert.ok(dims && Object.keys(dims).length >= 18, '受控词表应含近20个语义维度');
+  assert.ok(dims && Object.keys(dims).length >= 20, '受控词表应含 21 个语义维度');
+  // v4 排他说明：实测易混维度必须带「与『X』区分」
+  for (const name of ['执行动作', '验证测试', '迁移变更', '进度阶段', '状态结论', '数据存储']) {
+    assert.ok(dims[name]?.desc.includes('区分'), `易混维度「${name}」缺排他说明：${dims[name]?.desc}`);
+  }
+  // v4 新增维度
+  assert.ok(dims['来源性质'], 'v4 应新增「来源性质」维度（收编类名首词野生词）');
+  assert.ok(dims['实体专名'], 'v4 应新增「实体专名」维度（撞标签 3 组靠它区分）');
+  assert.ok(!dims['进展状态'], '「进展状态」不新增（与进度阶段/状态结论三方重叠）');
+  // 撞标签暴露的缺词要补进词表
+  assert.ok(dims['进度阶段'].words.includes('立项待批'), '进度阶段应补「立项待批」');
+  assert.ok(dims['版本发布'].words.includes('未建tag'), '版本发布应补「未建tag」');
+  assert.ok(dims['实体专名'].words.includes('dsh-tag-memory'), '实体专名应收高频野生词');
   for (const [name, d] of Object.entries(dims)) {
     assert.ok(typeof d.desc === 'string' && d.desc.length > 5, `维度「${name}」必须有独立描述`);
     assert.ok(Array.isArray(d.words) && d.words.length > 0, `维度「${name}」必须有代表词`);

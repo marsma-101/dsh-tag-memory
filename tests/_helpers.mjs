@@ -33,7 +33,10 @@ export const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]
 const EXCLUDE_DIRS = new Set(['.git', '.github', 'node_modules', '内部文档', 'tests',
   // 2026-11-17：_dsh_docs/ 是本机缓存的 dsh 官方文档镜像（排查时落盘的开发资料），
   // 不是插件运行时，与 `内部文档` 同理排除。
-  '_dsh_docs'])
+  '_dsh_docs',
+  // 2026-12-09：交流/ 是跨会话交接文档目录（使用方/其它会话投放到包根的说明与交接材料），
+  // 不是插件运行时，与 `内部文档` 同理排除——否则 P8 会要求把交接文档塞进 files 白名单。
+  '交流'])
 
 /**
  * 需要按前缀排除的目录名。
