@@ -195,6 +195,37 @@ test('D9 标签含 | → 拒写 TAG_CONTAINS_PIPE，detail.tag 必须点名到�
 })
 
 /* ------------------------------------------------------------------ *
+ * D9b 【2026-12-21】标签含逗号 → TAG_CONTAINS_COMMA，给出竖线修正写法
+ *
+ * 生产实测：7 条记忆的标签写成 `规矩,飞书,监听`（逗号），整串被当成
+ * 一个标签、永久召不回，且写入不报错——静默失效。现在拒绝并给出修正。
+ * ------------------------------------------------------------------ */
+test('D9b 标签含逗号（, 或 ，）→ 拒写 TAG_CONTAINS_COMMA，detail.fix 给竖线修正写法', async () => {
+  // 英文逗号
+  const en = validateWriteInput(baseInput({ 自由标签: ['规矩,飞书,监听'] }), schema)
+  assert.equal(en.ok, false, '含英文逗号必须拒写')
+  const errEn = errOf(en, 'TAG_CONTAINS_COMMA')
+  assert.ok(errEn, `必须报 TAG_CONTAINS_COMMA，实际 ${en.errors.map((e) => e.code).join(',')}`)
+  assert.equal(errEn.detail.tag, '规矩,飞书,监听', 'detail.tag 必须是违规标签原文')
+  assert.equal(errEn.detail.fix, '规矩|飞书|监听', `detail.fix 必须是竖线修正写法，实际「${errEn.detail.fix}」`)
+  assert.ok(errEn.message.includes('|'), '报错文案必须说明要用 | 分隔')
+  assert.ok(errEn.message.includes('规矩|飞书|监听'), '报错文案应直接给出修正写法')
+
+  // 中文逗号同样拦
+  const zh = validateWriteInput(baseInput({ 自由标签: ['规矩，飞书'] }), schema)
+  assert.equal(zh.ok, false, '含中文逗号必须拒写')
+  assert.ok(errOf(zh, 'TAG_CONTAINS_COMMA'), '中文逗号同样报 TAG_CONTAINS_COMMA')
+  assert.equal(errOf(zh, 'TAG_CONTAINS_COMMA').detail.fix, '规矩|飞书', '中文逗号的修正写法也要给对')
+
+  // 正文里出现逗号不受影响（只查标签字段）
+  const ok = validateWriteInput(baseInput({ 主要内容: '测试,正文含逗号', 自由标签: ['正常标签'] }), schema)
+  assert.equal(ok.ok, true, '正文含逗号不影响，标签无逗号应通过')
+
+  // 不与 TAG_CONTAINS_PIPE 冲突：只含逗号的标签不报 PIPE
+  assert.equal(errOf(en, 'TAG_CONTAINS_PIPE'), undefined, '纯逗号不该误报 TAG_CONTAINS_PIPE')
+})
+
+/* ------------------------------------------------------------------ *
  * D10 标签恰 20 个 → 通过
  * ------------------------------------------------------------------ */
 test('D10 自由标签恰 20 个 → 通过（上限边界内）', () => {

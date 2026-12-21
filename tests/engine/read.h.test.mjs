@@ -121,9 +121,9 @@ test('H3b 1 个查询词未命中 → q_ratio=0 → 必被拒（MIN_HIT）', () 
   const r = rec()
   const res = run([r], ['完全不存在的词'])
   assert.deepEqual(idsOf(res), [], '零交集必须否决')
-  const near = res.near.find((x) => x['编号'] === r['编号'])
-  assert.ok(near, '应进 near')
-  assert.equal(near.reason, 'MIN_HIT', `原因应为 MIN_HIT，实际 ${near.reason}`)
+  // 2026-12-21：零交集条目不再进 near（near 只收有交集的擦边条目），判真查空
+  assert.equal(res.near.find((x) => x['编号'] === r['编号']), undefined, '零交集条目不应进 near')
+  assert.equal(res.empty, 'true', '零交集应判真查空')
 })
 
 /* ------------------------------------------------------------------ *
@@ -196,11 +196,9 @@ test('H7 空标签条目 + 非空 query 仍被否决（零交集裁决不变）'
   const r = rec({ 编号: 'M-20261111-300', 自由标签: [] })
   const res = run([r], ['发版', '上线'])
   assert.deepEqual(idsOf(res), [])
-  const near = res.near.find((x) => x['编号'] === r['编号'])
-  assert.ok(near)
-  assert.equal(near.reason, 'MIN_HIT')
-  assert.equal(near.e_ratio, 0)
-  assert.equal(near.hitTags.length, 0)
+  // 2026-12-21：零交集条目不再进 near（near 只收有交集的擦边条目），判真查空
+  assert.equal(res.near.find((x) => x['编号'] === r['编号']), undefined, '零交集条目不应进 near')
+  assert.equal(res.empty, 'true', '零交集应判真查空')
 })
 
 /* ------------------------------------------------------------------ *

@@ -258,13 +258,16 @@ test('V11 gap=1 的条目排在 gap>1 之前（低成本可救的优先）', asy
   }
 });
 
-test('V11b 【事故回归】撞空时 near 要给原始标签，且网络能带出相关组（两条防线）', async () => {
-  // 2026-11-11 事故复刻。当时的解法一度是「在 near 里按子串接近度排序」，
-  // 但该判据已于同日**退役**——标签网络接管了这个职责（程序猜词不如把原料给模型）。
+test('V11b 【事故回归】撞空时零交集条目不污染 near，网络仍能带出相关组', async () => {
+  // 2026-11-11 事故：查「改源码」撞空，near 曾被零交集条目占据，真正相关的
+  // M-TARGET（源码|生产端）反而被挤掉。当时的解法是「子串接近度排序」，
+  // 但该判据已于同日**退役**——标签网络接管了词发现职责。
   //
-  // 现在靠两条防线：
-  //   ① near 仍给出「差 1 个标签」的条目及其原始标签（「这次确实没查到」的证据）
-  //   ② 标签网络让模型自己看出「规矩|源码|生产端|同步|边界|改动落点」是一组
+  // 2026-12-21 二次修正（生产实测 65 次查询）：零交集条目 gap 相同、排序落到
+  // score（时距分+通用归属+形态分），在几乎**每个无关查询**的 near 里反复霸榜
+  // （单条出现 24 次），还把真查空误标成 false_but_near。所以 near 现在只收
+  // 「有精确交集但没过闸」的擦边条目；零交集场景的救援职责完全交给标签网络——
+  // 本测试同时验证这两条防线。
   const records = [
     rec('M-TARGET', ['规矩', '源码', '生产端', '同步', '边界', '改动落点']),
     rec('M-NOISE1', ['不要臆测', '防污染', '优先级']),
@@ -273,16 +276,11 @@ test('V11b 【事故回归】撞空时 near 要给原始标签，且网络能带
   const r = await recallWith(records, ['改源码', '生产环境']);
 
   assert.equal(r.hits.length, 0, '（前提）精确匹配撞空，这正是事故形态');
-  assert.equal(r.empty, 'false_but_near', '（前提）应判为假查空');
-  assert.ok(r.near.length > 0, '必须有擦边提示');
+  assert.deepEqual(r.near, [], '零交集条目（含 M-TARGET）都不进 near——霸榜噪音清除');
+  assert.equal(r.empty, 'true', '零交集应判真查空，不再被误标 false_but_near');
 
-  // ① near 的每一条都必须交出原始标签（否则模型无从判断该换什么词）
-  for (const n of r.near) {
-    assert.ok(n['自由标签'], `near[${n['编号']}] 必须带原始标签`);
-    assert.ok(Object.prototype.hasOwnProperty.call(n, 'gap'), 'near 必须带 gap');
-  }
-
-  // ② 网络必须让「源码」与「生产端」同行——这是模型能自救的关键
+  // 救援职责在网络：模型必须能从网络看出「源码/生产端/规矩/同步」是一组，
+  // 从而把查询词换成「源码」再查
   const net = renderTagNetwork(records);
   const line = net.split('\n').find((l) => l.includes('源码'));
   assert.ok(line && line.includes('生产端'), '网络里「源码」与「生产端」必须同行');

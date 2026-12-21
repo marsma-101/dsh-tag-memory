@@ -196,14 +196,47 @@ test('F5c 【minHit】零标签交集 → 必被否决（MIN_HIT），即使把 
   const res = run(records, { 项目: 'P', 智能体: 'A', 形态: '技能', 自由标签: ['zzz'] })
 
   assert.deepEqual(idsOf(res), [], '零交集必须否决')
-  const near = res.near.find((n) => n['编号'] === 'M-20261105-001')
-  assert.equal(near.reason, 'MIN_HIT', `零交集的原因应为 MIN_HIT，实际 ${near.reason}`)
+  // 2026-12-21：零交集条目不再进 near（near 只收「有交集但没过闸」的擦边条目）。
+  // 旧断言曾要求它进 near 且 reason=MIN_HIT——那是霸榜噪音的来源（生产实测
+  // 单条零交集条目在 24 次无关查询的 near 里反复出现）。
+  assert.equal(res.near.find((n) => n['编号'] === 'M-20261105-001'), undefined, '零交集条目不应进 near')
 
   // 关键：把 queryFloor 调到 0（谁都能过），minHit 仍然守着底线
   const noFloor = { ...CONFIG, veto: { ...CONFIG.veto, queryFloor: 0 } }
   const res2 = run(records, { 项目: 'P', 智能体: 'A', 形态: '技能', 自由标签: ['zzz'] }, { config: noFloor })
   assert.deepEqual(idsOf(res2), [], 'queryFloor=0 时 minHit 仍必须挡住零交集条目')
-  assert.equal(res2.near.find((n) => n['编号'] === 'M-20261105-001').reason, 'MIN_HIT')
+  assert.equal(res2.near.find((n) => n['编号'] === 'M-20261105-001'), undefined, 'queryFloor=0 时零交集同样不进 near')
+})
+
+/* ------------------------------------------------------------------ *
+ * F-near0 【2026-12-21】near 只收「有交集的擦边条目」，零交集霸榜清除
+ *
+ * 生产实测（664 条库 / 65 次查询）：高时距 + 通用归属的零交集条目
+ * 在几乎每个无关查询的 near 里反复霸榜（单条 24 次），把「真查空」
+ * 误标成 false_but_near。修复：near 过滤 hitCount ≥ 1。
+ * ------------------------------------------------------------------ */
+test('F-near0 零交集条目不进 near；有交集但没过闸的条目仍在', () => {
+  const records = [
+    // 零交集 + 高时距 + 通用归属：生产环境里霸榜的那类条目
+    rec({ 编号: 'M-20261221-001', 形态: '规则', 项目: '通用', 智能体: '通用', 自由标签: ['监听', '飞书'], 时距: 32 }),
+    // 有交集但没过闸：query 4 词只命中 1 个 → q_ratio=0.25 < 0.5
+    rec({ 编号: 'M-20261221-002', 形态: '技能', 自由标签: ['源码', 'b2', 'c2'] }),
+  ]
+  const res = run(records, { 项目: 'P', 智能体: 'A', 形态: '技能', 自由标签: ['源码', 'zzz', 'yyy', 'xxx'] })
+
+  assert.deepEqual(idsOf(res), [], '（前提）两条都没过闸')
+  const nearIds = res.near.map((n) => n['编号'])
+  assert.ok(nearIds.includes('M-20261221-002'), '有交集的擦边条目应进 near（擦边物证职责保留）')
+  assert.equal(nearIds.includes('M-20261221-001'), false, '零交集条目不得进 near（霸榜清除）')
+  for (const n of res.near) {
+    assert.ok(n.hitTags.length > 0, `near 每条都必须有交集，实际 ${n['编号']} hitTags=${JSON.stringify(n.hitTags)}`)
+  }
+
+  // 全库零交集：near 为空，判真查空（不再被兜底条目误标 false_but_near）
+  const res2 = run(records, { 项目: 'P', 智能体: 'A', 形态: '技能', 自由标签: ['完全无关', '另一个词'] })
+  assert.deepEqual(idsOf(res2), [])
+  assert.equal(res2.near.length, 0, '全库零交集时 near 应为空')
+  assert.equal(res2.empty, 'true', '零交集应判真查空（empty=true）')
 })
 
 /* ------------------------------------------------------------------ *
@@ -352,11 +385,10 @@ test('F-veto0 【设计本意】空标签条目 + 非空 query → 命中数为 
 
   assert.deepEqual(idsOf(res), [], '空标签条目在非空 query 下必须被否决')
 
-  const near = res.near.find((n) => n['编号'] === 'M-20261105-001')
-  assert.ok(near, '应进 near')
-  assert.equal(near.e_ratio, 0, 'e_ratio 仍如实计算为 0（诊断用）')
-  assert.equal(near.hitTags.length, 0, '命中数必须是 0')
-  assert.equal(near.reason, 'MIN_HIT', '原因应为 MIN_HIT（零交集）')
+  // 2026-12-21：零交集条目不再进 near——e_ratio=0 的空标签条目对「换词」毫无信息量，
+  // 进 near 只会把真查空误标成假查空
+  assert.equal(res.near.find((n) => n['编号'] === 'M-20261105-001'), undefined, '零交集条目不应进 near')
+  assert.equal(res.empty, 'true', '零交集应判真查空')
 
   // 但浏览模式仍能看到它（标签空不影响浏览）
   const browse = run(records, { 项目: 'P', 智能体: 'A', 形态: '技能', 自由标签: [] })
